@@ -1,7 +1,11 @@
 # Lecoo Control Desktop 1.1.0 · Windows x64
 
-- Кольцо при подключении питания сразу переходит на медленное дыхание (`led breath sleep`, яркость пресета 25%). При отключении — гаснет без вспышки. Настройка тревоги перегрева не меняется.
-- В окне выделены выбранные режимы и клавиатурный фокус. Диалог изменения настройки можно закрыть клавишей Esc без выполнения команды.
-- Профили питания, зарядка и вентиляторы сгруппированы по задачам. Страница состояния показывает данные из CLI и обновляется без движения мыши.
+- The ring switches directly to slow, dim breathing (`led breath sleep`, 25% preset) on AC power and turns off on battery. No flashes or intermediate effects. The overheating alert is unchanged.
+- Selected modes and keyboard focus are visible. Press Esc to cancel a confirmation without executing the command.
+- Power profiles, charging and fan controls are grouped by task. Status readings update without moving the mouse.
 
-Скачайте архив **LecooControl-1.1.0-windows-x64.zip** и сравните его SHA-256 с **SHA256SUMS.txt**. Инструкция по установке и обновлению — в README внутри архива и репозитория. [Сторонний CLI и служба v0.6.0](https://github.com/LaVashikk/Lecoo-Control-Center/releases/tag/v0.6.0) устанавливаются отдельно. Это релиз графического клиента, а не самого CLI.
+Download **LecooControl-1.1.0-windows-x64.zip** and compare its SHA-256 with **SHA256SUMS.txt**. Installation and update instructions are included in [English](README.md) and [Russian](README.ru.md). The [upstream CLI and service v0.6.0](https://github.com/LaVashikk/Lecoo-Control-Center/releases/tag/v0.6.0) must be installed separately. This release contains the desktop client, not the upstream CLI.
+
+---
+
+**Русская инструкция:** [README.ru.md](README.ru.md). Кольцо на зарядке медленно дышит, без вспышек; на батарее выключается. CLI и служба устанавливаются отдельно.
