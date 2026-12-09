@@ -1,0 +1,59 @@
+[package]
+name = "lecoo-control"
+version = "1.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Window, ring watcher and diagnostics for Lecoo Control Center"
+publish = false
+
+[[bin]]
+name = "LecooControl"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.100"
+regex = "1.13.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+egui = { version = "0.37.0", optional = true }
+# The window is drawn with OpenGL. The Direct3D/Vulkan renderer of eframe (wgpu) is not used:
+# it needs the `windows` crate, whose import libraries cannot be built with the GNU toolchain
+# alone (it has no dlltool). OpenGL 3.3 works with every Windows graphics driver.
+eframe = { version = "0.37.0", optional = true, default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+] }
+png = { version = "0.18", optional = true }
+
+[features]
+default = ["gui"]
+# The window. Without it the program builds as a small watcher/diagnostic tool without a GUI stack.
+gui = ["dep:egui", "dep:eframe", "dep:png"]
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
