@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::SetEvent;
@@ -26,6 +26,7 @@ pub const RESTING_EFFECT: &str = "sleep";
 const SETTLE: Duration = Duration::from_millis(300);
 const TICK: Duration = Duration::from_secs(1);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
+const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// The wake event of the worker thread, for the window procedure.
 static WAKE: AtomicUsize = AtomicUsize::new(0);
@@ -74,17 +75,23 @@ pub fn sync_ring() -> Result<PowerSource, String> {
     Ok(source)
 }
 
-/// Applies on startup and genuine transitions only, never on a repeated or unknown reading.
-fn on_source_change(
-    last: &mut Option<PowerSource>,
-    now: Option<PowerSource>,
-    mut apply: impl FnMut(PowerSource),
-) {
-    if let Some(source) = now
-        && *last != Some(source)
-    {
-        *last = Some(source);
-        apply(source);
+/// Tracks the most recent attempted source and a retry deadline after failure.
+#[derive(Default)]
+struct RingUpdate {
+    attempted: Option<PowerSource>,
+    retry_at: Option<Instant>,
+}
+
+impl RingUpdate {
+    fn due(&self, source: Option<PowerSource>, now: Instant) -> Option<PowerSource> {
+        source.filter(|source| {
+            self.attempted != Some(*source) || self.retry_at.is_some_and(|retry| now >= retry)
+        })
+    }
+
+    fn record(&mut self, source: PowerSource, succeeded: bool, finished: Instant) {
+        self.attempted = Some(source);
+        self.retry_at = (!succeeded).then_some(finished + RETRY_DELAY);
     }
 }
 
@@ -93,11 +100,14 @@ fn milliseconds(duration: Duration) -> u32 {
 }
 
 fn watch(stop: &KernelObject, wake: &KernelObject, journal: &Journal, window: usize) {
-    let mut last = None;
-    let set = |source| {
-        let _ = apply(source, journal);
-    }; // apply logs hardware errors once.
-    on_source_change(&mut last, PowerSource::now(), set);
+    let mut update = RingUpdate::default();
+    let attempt = |update: &mut RingUpdate, source| {
+        let succeeded = apply(source, journal).is_ok();
+        update.record(source, succeeded, Instant::now());
+    };
+    if let Some(source) = PowerSource::now() {
+        attempt(&mut update, source);
+    }
     loop {
         match win::wait_any(&[stop, wake], milliseconds(TICK)) {
             Some(0) => break,
@@ -106,14 +116,15 @@ fn watch(stop: &KernelObject, wake: &KernelObject, journal: &Journal, window: us
             }
             None => {}
         }
-        let candidate = PowerSource::now();
-        if candidate.is_none() || candidate == last {
+        let Some(candidate) = update.due(PowerSource::now(), Instant::now()) else {
             continue;
-        }
+        };
         if win::wait_any(&[stop], milliseconds(SETTLE)) == Some(0) {
             break;
         }
-        on_source_change(&mut last, PowerSource::now(), set);
+        if PowerSource::now() == Some(candidate) {
+            attempt(&mut update, candidate);
+        }
     }
     win::post_close_to(window);
 }
@@ -220,8 +231,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_command_retries_after_delay_until_success() {
+        let mut update = RingUpdate::default();
+        let now = Instant::now();
+        let battery = Some(PowerSource::Battery);
+        update.record(PowerSource::Battery, false, now);
+        assert_eq!(update.due(battery, now), None);
+        let retry = now + RETRY_DELAY;
+        assert_eq!(update.due(None, retry), None);
+        assert_eq!(update.due(battery, retry), battery);
+        update.record(PowerSource::Battery, false, retry);
+        assert_eq!(update.due(battery, retry), None);
+        let next = retry + RETRY_DELAY;
+        assert_eq!(update.due(battery, next), battery);
+        update.record(PowerSource::Battery, true, next);
+        assert_eq!(update.due(battery, next + RETRY_DELAY), None);
+    }
+
+    #[test]
+    fn source_change_takes_precedence_over_a_pending_retry() {
+        let mut update = RingUpdate::default();
+        let now = Instant::now();
+        update.record(PowerSource::Ac, true, now);
+        update.record(PowerSource::Battery, false, now);
+        assert_eq!(
+            update.due(Some(PowerSource::Ac), now),
+            Some(PowerSource::Ac)
+        );
+    }
+
+    #[test]
     fn plugging_and_unplugging_each_send_one_quiet_command() {
-        let mut last = None;
+        let mut update = RingUpdate::default();
+        let now = Instant::now();
         let mut commands = Vec::new();
         for source in [
             None,
@@ -232,9 +274,10 @@ mod tests {
             Some(PowerSource::Battery),
             Some(PowerSource::Battery),
         ] {
-            on_source_change(&mut last, source, |power| {
-                commands.push(ring_args(power).join(" "))
-            });
+            if let Some(power) = update.due(source, now) {
+                commands.push(ring_args(power).join(" "));
+                update.record(power, true, now);
+            }
         }
         assert_eq!(
             commands,
@@ -244,12 +287,14 @@ mod tests {
 
     #[test]
     fn starting_on_ac_applies_breath_once_and_ignores_duplicate_notifications() {
-        let mut last = None;
+        let mut update = RingUpdate::default();
+        let now = Instant::now();
         let mut commands = Vec::new();
         for source in [Some(PowerSource::Ac), Some(PowerSource::Ac), None] {
-            on_source_change(&mut last, source, |power| {
-                commands.push(ring_args(power).join(" "))
-            });
+            if let Some(power) = update.due(source, now) {
+                commands.push(ring_args(power).join(" "));
+                update.record(power, true, now);
+            }
         }
         assert_eq!(commands, ["led breath sleep"]);
     }

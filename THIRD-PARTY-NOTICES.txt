@@ -301,10 +301,24 @@ its VCS commit 61b28a49f14eb4d14ba631ba5e8e4ab3cbedf932. Version 0.27.1
 appears in Rust's standard-library lockfile for rustc commit 20ddd0171;
 that lockfile alone does not establish which functions were linked.
 
-The installed Rust GNU distribution supplied GCC license documents but no
-comprehensive, version-matched MinGW-w64 CRT notice or final link map. Exact
-CRT object-level notices remain unverified. These scope limits apply to the
-inspected configuration and executable.
+The link map for the watcher retry build (EXE SHA-256
+621584797df6785b182122358fb84225723f2e582553662ce3a04330237bb34b;
+map SHA-256 8e002da540a045ed353aabc169ece8c061ddb97cab99b21042bcf33163764896)
+shows nonempty output code from pow.o, powi.o and exit_wrappers.o in the
+Rust GNU toolchain's self-contained CRT archives.
+
+The MinGW-w64 v12.0.0 sources math/x86/pow.c, math/x86/pow.def.h and
+math/powi.c state: Copyright (c) 2009, 2010 by the mingw-w64 project;
+Zope Public License (ZPL) Version 2.1. The accompanying conditions and
+disclaimer are reproduced in licenses/MinGW-w64-v12.0.0-COPYING.txt.
+The upstream runtime notice collection and public-domain disclaimer are
+included alongside it. Sources: https://github.com/mingw-w64/mingw-w64/tree/v12.0.0
+
+The release-era MinGW-Builds patch 9002-v12 declares its implementation
+of exit_wrappers.c public domain and refers to DISCLAIMER.PD. Name and
+symbol matches are evidence, not proof of the installed object's source.
+These upstream notices do not establish the exact source revision and
+patch set of Rust's bundled CRT archives.
 
 6. License and notice texts
 ===========================

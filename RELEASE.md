@@ -1,6 +1,7 @@
 # Lecoo Control Desktop 1.1.0 · Windows x64
 
 - The ring switches directly to slow, dim breathing (`led breath sleep`, 25% preset) on AC power and turns off on battery. No flashes or intermediate effects. The overheating alert is unchanged.
+- If the service fails to apply the ring setting, the watcher retries after five seconds while the same power source is active. It stops retrying after success.
 - Selected modes and keyboard focus are visible. Press Esc to cancel a confirmation without executing the command.
 - Power profiles, charging and fan controls are grouped by task. Status readings update without moving the mouse.
 
