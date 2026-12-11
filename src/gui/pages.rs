@@ -17,6 +17,28 @@ const SERVICE_ROWS: usize = 7;
 /// Height of one line of the monospace font, for sizing the journal box.
 const OUTPUT_LINE: f32 = 16.0;
 
+fn ring_status<'a>(
+    running: bool,
+    source: Option<PowerSource>,
+    actual: &RingMode,
+    retry: Option<&'a str>,
+) -> (String, &'a str) {
+    let target = match source {
+        Some(PowerSource::Ac) => RingMode::Breath(Some(crate::watcher::RESTING_EFFECT)),
+        Some(PowerSource::Battery) => RingMode::Off,
+        None => RingMode::Unknown,
+    };
+    let status = match (running, retry, &target, actual) {
+        (false, _, _, _) => "Автоматика выключена; ручная настройка не меняется.",
+        (_, Some(message), _, _) => message,
+        (_, _, RingMode::Unknown, _) => "Источник питания неизвестен.",
+        (_, _, _, RingMode::Unknown) => "Служба не сообщила режим кольца.",
+        _ if target == *actual => "Последнее чтение совпадает с правилом.",
+        _ => "Последнее чтение отличается от правила.",
+    };
+    (logic::ring_text(&target), status)
+}
+
 impl App {
     /// Draws the open page.
     pub(super) fn page(&mut self, ui: &mut Ui) {
@@ -28,6 +50,7 @@ impl App {
             super::Page::Lights => self.lights_page(ui),
             super::Page::Ring => self.ring_page(ui),
             super::Page::Service => self.service_page(ui),
+            super::Page::History => self.history_page(ui),
         }
     }
 
@@ -51,6 +74,48 @@ impl App {
         if theme::choice(ui, text, active).clicked() {
             self.command(Command::new(ok_text, args).confirm(question));
         }
+    }
+
+    fn history_page(&mut self, ui: &mut Ui) {
+        let now = std::time::Instant::now();
+        self.history.prune(now);
+        theme::title(ui, "Температуры и вентиляторы");
+        theme::note(
+            ui,
+            "Последние 15 минут · данные только за текущий запуск · время получения показаний",
+        );
+        if self.history.is_empty() {
+            theme::label(ui, "Ожидание данных мониторинга…");
+            return;
+        }
+        if !self.live && self.recorded.is_none() {
+            theme::label_colored(ui, "Пример: демонстрационные данные", theme::MUTED);
+        }
+        ui.horizontal(|ui| {
+            theme::label(ui, "Период:");
+            ui.selectable_value(&mut self.history_span_seconds, 60, "1 мин");
+            ui.selectable_value(&mut self.history_span_seconds, 300, "5 мин");
+            ui.selectable_value(&mut self.history_span_seconds, 900, "15 мин");
+        });
+        history_plot(ui, &self.history, now, true, self.history_span_seconds);
+        history_plot(ui, &self.history, now, false, self.history_span_seconds);
+        if let Some(sample) = self.history.iter().next_back() {
+            let age = now
+                .checked_duration_since(sample.at)
+                .unwrap_or_default()
+                .as_secs();
+            theme::label(
+                ui,
+                format!(
+                    "Последнее измерение ({age} с назад): ЦП {} °C · система {} °C · вентиляторы {} / {} об/мин",
+                    sample.cpu, sample.system, sample.fan_cpu, sample.fan_gpu
+                ),
+            );
+        }
+        theme::note(
+            ui,
+            "Разрывы означают отсутствие данных. Температура системы — не температура видеокарты.",
+        );
     }
 
     // ----- page: status -----
@@ -633,6 +698,36 @@ impl App {
         theme::note(ui, &logic::ring_rule_text());
 
         let (running, busy) = (self.watcher_running, self.busy);
+        let source = PowerSource::now();
+        let actual = if self.state.reachable {
+            &self.state.ring
+        } else {
+            &RingMode::Unknown
+        };
+        let retry = if self.live && running {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+            source.and_then(crate::watcher::pending_retry_text)
+        } else {
+            None
+        };
+        let (expected, status) = ring_status(running, source, actual, retry);
+        theme::label(
+            ui,
+            format!(
+                "Ожидается: {expected}  ·  По данным службы: {}",
+                logic::ring_text(actual)
+            ),
+        );
+        theme::label_colored(
+            ui,
+            status,
+            if retry.is_some() {
+                theme::WARN
+            } else {
+                theme::MUTED
+            },
+        );
         ui.horizontal(|ui| {
             let state = if running {
                 "работает"
@@ -644,10 +739,7 @@ impl App {
                 format!("Наблюдатель: {state}"),
                 if running { theme::GOOD } else { theme::WARN },
             );
-            theme::label(
-                ui,
-                format!("сейчас {}", power::source_text(PowerSource::now())),
-            );
+            theme::label(ui, format!("сейчас {}", power::source_text(source)));
         });
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!running && !busy, |ui| {
@@ -848,6 +940,196 @@ fn output_footer(attempt: &cli::Attempt, ok_text: &str) -> Footer {
     }
 }
 
+fn history_plot(
+    ui: &mut Ui,
+    history: &super::history::History,
+    now: std::time::Instant,
+    temperature: bool,
+    span_seconds: u64,
+) {
+    use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Vec2};
+    const BLUE: Color32 = Color32::from_rgb(0x33, 0x8c, 0xed);
+    const ORANGE: Color32 = Color32::from_rgb(0xe7, 0x66, 0x24);
+    let (title, first, second, unit) = if temperature {
+        ("Температура, °C", "ЦП", "Система", "°C")
+    } else {
+        ("Вентиляторы, об/мин", "ЦП", "ГП", "об/мин")
+    };
+    ui.horizontal(|ui| {
+        theme::section(ui, title);
+        ui.add_space(12.0);
+        let marker = |ui: &mut Ui, color, dashed| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(22.0, 12.0), Sense::hover());
+            let left = Pos2::new(rect.left(), rect.center().y);
+            let right = Pos2::new(rect.right(), rect.center().y);
+            if dashed {
+                ui.painter()
+                    .line_segment([left, left.lerp(right, 0.4)], Stroke::new(2.0, color));
+                ui.painter()
+                    .line_segment([left.lerp(right, 0.6), right], Stroke::new(2.0, color));
+            } else {
+                ui.painter()
+                    .line_segment([left, right], Stroke::new(2.0, color));
+            }
+        };
+        marker(ui, BLUE, false);
+        theme::label(ui, first);
+        marker(ui, ORANGE, true);
+        theme::label(ui, second);
+    });
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 128.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6, theme::INPUT);
+    let plot = egui::Rect::from_min_max(
+        rect.min + Vec2::new(54.0, 10.0),
+        rect.max - Vec2::new(12.0, 22.0),
+    );
+    let max_value = history
+        .iter()
+        .filter(|sample| {
+            now.checked_duration_since(sample.at)
+                .is_some_and(|age| age.as_secs_f32() <= span_seconds as f32)
+        })
+        .map(|sample| {
+            if temperature {
+                sample.cpu.max(sample.system)
+            } else {
+                sample.fan_cpu.max(sample.fan_gpu)
+            }
+        })
+        .max()
+        .unwrap_or(0)
+        .max(0) as f32;
+    let (step, minimum) = if temperature {
+        (10.0, 100.0)
+    } else {
+        (1000.0, 4000.0)
+    };
+    let maximum = ((max_value / step).ceil() * step).max(minimum);
+    for i in 0..=2 {
+        let fraction = i as f32 / 2.0;
+        let y = egui::lerp(plot.bottom()..=plot.top(), fraction);
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(0.5, theme::BORDER),
+        );
+        painter.text(
+            Pos2::new(plot.left() - 7.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{:.0}", fraction * maximum),
+            FontId::proportional(11.0),
+            theme::MUTED,
+        );
+    }
+    painter.text(
+        Pos2::new(plot.left(), rect.bottom() - 4.0),
+        Align2::LEFT_BOTTOM,
+        format!("−{} мин", span_seconds / 60),
+        FontId::proportional(11.0),
+        theme::MUTED,
+    );
+    painter.text(
+        Pos2::new(plot.right(), rect.bottom() - 4.0),
+        Align2::RIGHT_BOTTOM,
+        "сейчас",
+        FontId::proportional(11.0),
+        theme::MUTED,
+    );
+    let point = |s: &super::history::Sample, value: i32| {
+        let age = now
+            .checked_duration_since(s.at)
+            .unwrap_or_default()
+            .as_secs_f32();
+        Pos2::new(
+            egui::lerp(
+                plot.right()..=plot.left(),
+                (age / span_seconds as f32).clamp(0.0, 1.0),
+            ),
+            egui::lerp(
+                plot.bottom()..=plot.top(),
+                (value as f32 / maximum).clamp(0.0, 1.0),
+            ),
+        )
+    };
+    let mut previous = None;
+    for sample in history.iter() {
+        let values = if temperature {
+            (sample.cpu, sample.system)
+        } else {
+            (sample.fan_cpu, sample.fan_gpu)
+        };
+        if now
+            .checked_duration_since(sample.at)
+            .is_none_or(|age| age.as_secs_f32() > span_seconds as f32)
+        {
+            previous = None;
+            continue;
+        }
+        if sample.connected
+            && let Some((old, a, b)) = previous
+        {
+            painter.line_segment(
+                [point(old, a), point(sample, values.0)],
+                Stroke::new(1.7, BLUE),
+            );
+            // Dashed line keeps the two series distinguishable without color.
+            let from = point(old, b);
+            let to = point(sample, values.1);
+            painter.line_segment([from, from.lerp(to, 0.55)], Stroke::new(1.7, ORANGE));
+        }
+        if !sample.connected {
+            painter.circle_filled(point(sample, values.0), 2.5, BLUE);
+            painter.circle_stroke(point(sample, values.1), 3.0, Stroke::new(1.7, ORANGE));
+        }
+        previous = Some((sample, values.0, values.1));
+    }
+    if let Some(pos) = response.hover_pos().filter(|pos| plot.contains(*pos)) {
+        let target = (plot.right() - pos.x) / plot.width() * span_seconds as f32;
+        if let Some(sample) = history
+            .iter()
+            .filter(|sample| {
+                now.checked_duration_since(sample.at)
+                    .is_some_and(|age| age.as_secs_f32() <= span_seconds as f32)
+            })
+            .min_by(|a, b| {
+                let age = |s: &super::history::Sample| {
+                    now.checked_duration_since(s.at)
+                        .unwrap_or_default()
+                        .as_secs_f32()
+                };
+                (age(a) - target).abs().total_cmp(&(age(b) - target).abs())
+            })
+        {
+            let exact_age = now
+                .checked_duration_since(sample.at)
+                .unwrap_or_default()
+                .as_secs_f32();
+            if (exact_age - target).abs() > 5.0 {
+                response.on_hover_text("Нет данных в этой точке.");
+                return;
+            }
+            painter.line_segment(
+                [
+                    Pos2::new(point(sample, 0).x, plot.top()),
+                    Pos2::new(point(sample, 0).x, plot.bottom()),
+                ],
+                Stroke::new(1.0, theme::MUTED),
+            );
+            let age = exact_age as u64;
+            let values = if temperature {
+                (sample.cpu, sample.system)
+            } else {
+                (sample.fan_cpu, sample.fan_gpu)
+            };
+            response.on_hover_text(format!(
+                "{age} с назад\n{first}: {} {unit}\n{second}: {} {unit}",
+                values.0, values.1
+            ));
+        }
+    }
+}
+
 fn status_tile(ui: &mut Ui, title: &str, value: &str, subtitle: &str) {
     Frame::new()
         .fill(theme::INPUT)
@@ -882,4 +1164,43 @@ fn details(ui: &mut Ui, rows: &[(&str, String)]) {
 /// "sleep  (25 %)".
 fn preset_caption(name: &str) -> String {
     format!("{name}  ({} %)", logic::brightness(name))
+}
+
+#[cfg(test)]
+mod ring_status_tests {
+    use super::*;
+
+    #[test]
+    fn displays_expected_battery_mode_separately_from_last_reading() {
+        let actual = RingMode::Breath(Some("sleep"));
+        let (expected, status) = ring_status(true, Some(PowerSource::Battery), &actual, None);
+        assert_eq!(expected, "выключено");
+        assert_eq!(status, "Последнее чтение отличается от правила.");
+        assert_eq!(
+            ring_status(true, Some(PowerSource::Ac), &actual, None).1,
+            "Последнее чтение совпадает с правилом."
+        );
+    }
+
+    #[test]
+    fn distinguishes_retry_from_unknown_state_and_stopped_watcher() {
+        let source = Some(PowerSource::Battery);
+        let retry = "Служба не ответила вовремя. Наблюдатель повторяет попытку.";
+        assert_eq!(
+            ring_status(true, source, &RingMode::Unknown, Some(retry)).1,
+            retry
+        );
+        assert_eq!(
+            ring_status(true, source, &RingMode::Unknown, None).1,
+            "Служба не сообщила режим кольца."
+        );
+        assert_eq!(
+            ring_status(false, source, &RingMode::Unknown, Some(retry)).1,
+            "Автоматика выключена; ручная настройка не меняется."
+        );
+        assert_eq!(
+            ring_status(true, None, &RingMode::Unknown, None).1,
+            "Источник питания неизвестен."
+        );
+    }
 }

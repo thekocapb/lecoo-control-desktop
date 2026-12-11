@@ -20,9 +20,9 @@ use crate::{
 const SCALE: f32 = 2.0;
 /// File names of the pages, in English so they are easy to type.
 const FILE_NAMES: [&str; PAGE_COUNT] = [
-    "status", "power", "charge", "fans", "lights", "ring", "service",
+    "status", "power", "charge", "fans", "lights", "ring", "service", "history",
 ];
-const PAGE_COUNT: usize = 7;
+const PAGE_COUNT: usize = 8;
 /// Frames drawn before the image is filled: text boxes and scroll positions settle after the first.
 const SETTLING_FRAMES: usize = 3;
 
@@ -210,6 +210,9 @@ fn render_page(shot: &Shot) -> (Image, egui::Rect, egui::Rect, Vec<theme::Drawn>
     context.set_pixels_per_point(SCALE);
     let mut app = App::for_show(context.clone(), shot.state.clone());
     app.show_page(shot.page);
+    if shot.name == "history" {
+        app.seed_history_preview();
+    }
     if shot.sleep_lighting {
         app.show_sleep_lighting_preview();
     }

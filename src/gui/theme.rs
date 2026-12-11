@@ -301,7 +301,7 @@ pub fn navigation_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response 
         } else {
             Stroke::NONE
         })
-        .min_size(Vec2::new(ui.available_width(), 34.0));
+        .min_size(Vec2::new(ui.available_width(), 30.0));
     let response = ui.add(button);
     focus_outline(ui, &response);
     record("nav", text, open, response.rect);

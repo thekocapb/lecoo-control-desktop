@@ -1,7 +1,7 @@
 THIRD-PARTY NOTICES — LecooControl for Windows
 
-Scope: lecoo-control 1.1.0; x86_64-pc-windows-gnu; default GUI release.
-Cargo.lock SHA-256: 2c30904d1392e30c632c82a11dc640ebdced5bc9c62e3d9c5a1c30965d7d415f
+Scope: lecoo-control 1.2.0; x86_64-pc-windows-gnu; default GUI release.
+Cargo.lock SHA-256: 4d7eca56c83fcac64c054b8ce3a8d14fda9eef071e500327b6ac3001fa7743cf
 
 The index lists the 92 locked registry packages reachable by normal target
 dependencies with the release features (egui, eframe clipboard/default_fonts/
@@ -301,11 +301,11 @@ its VCS commit 61b28a49f14eb4d14ba631ba5e8e4ab3cbedf932. Version 0.27.1
 appears in Rust's standard-library lockfile for rustc commit 20ddd0171;
 that lockfile alone does not establish which functions were linked.
 
-The link map for the watcher retry build (EXE SHA-256
-621584797df6785b182122358fb84225723f2e582553662ce3a04330237bb34b;
-map SHA-256 8e002da540a045ed353aabc169ece8c061ddb97cab99b21042bcf33163764896)
-shows nonempty output code from pow.o, powi.o and exit_wrappers.o in the
-Rust GNU toolchain's self-contained CRT archives.
+The 1.2.0 release candidate link map corresponds to EXE SHA-256
+7b0c678f518eda5a61ef0211d1d8fa7280b2852e6b78a744e1cf0667020b74cb
+and map SHA-256 22eeb9059d995adec0dc1fc247bbbf5f842580770105780e3f52caeda6261cf7.
+It shows nonempty output code from pow.o, powi.o and exit_wrappers.o in
+Rust GNU's self-contained CRT archives.
 
 The MinGW-w64 v12.0.0 sources math/x86/pow.c, math/x86/pow.def.h and
 math/powi.c state: Copyright (c) 2009, 2010 by the mingw-w64 project;

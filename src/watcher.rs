@@ -45,7 +45,36 @@ fn ring_args(source: PowerSource) -> &'static [&'static str] {
     }
 }
 
-fn apply(source: PowerSource, journal: &Journal) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum ApplyFailure {
+    TimedOut,
+    Other,
+}
+
+impl ApplyFailure {
+    fn retry_event(self, source: PowerSource) -> &'static str {
+        match (self, source) {
+            (Self::TimedOut, PowerSource::Ac) => r"Local\LecooRingRetryTimeoutAc",
+            (Self::TimedOut, PowerSource::Battery) => r"Local\LecooRingRetryTimeoutBattery",
+            (Self::Other, PowerSource::Ac) => r"Local\LecooRingRetryErrorAc",
+            (Self::Other, PowerSource::Battery) => r"Local\LecooRingRetryErrorBattery",
+        }
+    }
+}
+
+/// The live watcher is retrying a failed command for this power source.
+#[cfg(feature = "gui")]
+pub fn pending_retry_text(source: PowerSource) -> Option<&'static str> {
+    if win::named_event_is_signaled(ApplyFailure::TimedOut.retry_event(source)) {
+        Some("Служба не ответила вовремя. Наблюдатель повторяет попытку.")
+    } else if win::named_event_is_signaled(ApplyFailure::Other.retry_event(source)) {
+        Some("Команда не выполнена. Наблюдатель повторяет попытку.")
+    } else {
+        None
+    }
+}
+
+fn apply(source: PowerSource, journal: &Journal) -> Result<(), (ApplyFailure, String)> {
     let args = ring_args(source);
     let attempt = cli::run(args, COMMAND_TIMEOUT);
     if cli::failure_reason(&attempt).is_some() {
@@ -55,7 +84,12 @@ fn apply(source: PowerSource, journal: &Journal) -> Result<(), String> {
             cli::failure_text(&attempt)
         );
         note(journal, &format!("FAIL: {error}"));
-        return Err(error);
+        let kind = if matches!(attempt, Err(cli::RunError::TimedOut)) {
+            ApplyFailure::TimedOut
+        } else {
+            ApplyFailure::Other
+        };
+        return Err((kind, error));
     }
     let message = match source {
         PowerSource::Ac => "AC: slow breathing (sleep)",
@@ -71,7 +105,7 @@ pub fn sync_ring() -> Result<PowerSource, String> {
         "Не удалось определить источник питания. Настройки не изменены.".to_owned()
     })?;
     let journal = Journal::next_to_program().ok_or_else(|| "Журнал недоступен.".to_owned())?;
-    apply(source, &journal)?;
+    apply(source, &journal).map_err(|(_, message)| message)?;
     Ok(source)
 }
 
@@ -101,9 +135,28 @@ fn milliseconds(duration: Duration) -> u32 {
 
 fn watch(stop: &KernelObject, wake: &KernelObject, journal: &Journal, window: usize) {
     let mut update = RingUpdate::default();
+    // Only the watcher owns these manual-reset events: they vanish when it stops.
+    let retry_events = [PowerSource::Ac, PowerSource::Battery]
+        .into_iter()
+        .flat_map(|source| {
+            [ApplyFailure::TimedOut, ApplyFailure::Other].map(|failure| failure.retry_event(source))
+        })
+        .filter_map(|name| win::create_event(name).map(|event| (name, event)))
+        .collect::<Vec<_>>();
+    for (_, event) in &retry_events {
+        win::reset_event(event);
+    }
     let attempt = |update: &mut RingUpdate, source| {
-        let succeeded = apply(source, journal).is_ok();
-        update.record(source, succeeded, Instant::now());
+        let result = apply(source, journal);
+        update.record(source, result.is_ok(), Instant::now());
+        let pending = result.err().map(|(failure, _)| failure.retry_event(source));
+        for (name, event) in &retry_events {
+            if pending == Some(*name) {
+                win::set_event(event);
+            } else {
+                win::reset_event(event);
+            }
+        }
     };
     if let Some(source) = PowerSource::now() {
         attempt(&mut update, source);

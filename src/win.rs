@@ -115,6 +115,15 @@ pub fn open_event(name: &str) -> Option<KernelObject> {
     KernelObject::new(handle)
 }
 
+/// Checks a live named event without creating or changing it.
+#[cfg(feature = "gui")]
+pub fn named_event_is_signaled(name: &str) -> bool {
+    let name = wide(name);
+    // SAFETY: name is NUL-terminated, and only the right to wait is requested.
+    let handle = unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) };
+    KernelObject::new(handle).is_some_and(|event| wait_any(&[&event], 0) == Some(0))
+}
+
 /// Makes the named event, unsignaled; an empty name makes a private event nobody else can open.
 pub fn create_event(name: &str) -> Option<KernelObject> {
     let name = wide(name);

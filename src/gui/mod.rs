@@ -6,8 +6,10 @@
 #[cfg(test)]
 mod tests;
 
+mod history;
 mod pages;
 pub(crate) mod theme;
+mod tray;
 
 use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
@@ -46,10 +48,11 @@ enum Page {
     Lights,
     Ring,
     Service,
+    History,
 }
 
 /// The names of the pages, as the buttons on the left spell them.
-pub const PAGE_NAMES: [&str; 7] = [
+pub const PAGE_NAMES: [&str; 8] = [
     "Статус",
     "Питание",
     "Зарядка",
@@ -57,9 +60,10 @@ pub const PAGE_NAMES: [&str; 7] = [
     "Подсветка",
     "Кольцо и зарядка",
     "Служба",
+    "Графики",
 ];
 
-const PAGES: [(&str, Page); 7] = [
+const PAGES: [(&str, Page); 8] = [
     (PAGE_NAMES[0], Page::Status),
     (PAGE_NAMES[1], Page::Power),
     (PAGE_NAMES[2], Page::Charge),
@@ -67,6 +71,7 @@ const PAGES: [(&str, Page); 7] = [
     (PAGE_NAMES[4], Page::Lights),
     (PAGE_NAMES[5], Page::Ring),
     (PAGE_NAMES[6], Page::Service),
+    (PAGE_NAMES[7], Page::History),
 ];
 
 /// The tone of the status line.
@@ -216,6 +221,8 @@ struct Command {
     refresh_after: bool,
     /// The question the user answers with "Да" before the command runs.
     confirm: Option<String>,
+    /// A tray command must surface errors even when the main window is minimized.
+    from_tray: bool,
 }
 
 impl Command {
@@ -225,6 +232,7 @@ impl Command {
             ok_text: ok_text.into(),
             refresh_after: true,
             confirm: None,
+            from_tray: false,
         }
     }
 
@@ -314,7 +322,7 @@ impl FanTarget {
 /// What a worker thread reports back to the window.
 enum Msg {
     /// One line of the live stream.
-    Live(String),
+    Live(String, Instant),
     /// The live stream ended (the daemon may have been restarted).
     StreamEnded,
     State(Box<DeviceState>),
@@ -350,7 +358,14 @@ pub fn run() -> i32 {
     match eframe::run_native(
         "Lecoo Control Center",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(cc.egui_ctx.clone())))),
+        Box::new(|cc| {
+            let mut app = App::new(cc.egui_ctx.clone());
+            match tray::Tray::start(cc.egui_ctx.clone()) {
+                Ok(tray) => app.tray = Some(tray),
+                Err(error) => eprintln!("трей недоступен: {error}"),
+            }
+            Ok(Box::new(app))
+        }),
     ) {
         Ok(()) => 0,
         Err(error) => {
@@ -365,6 +380,7 @@ pub struct App {
     ctx: egui::Context,
     sender: Sender<Msg>,
     receiver: Receiver<Msg>,
+    tray: Option<tray::Tray>,
     /// The daemon's live stream; kept here because it holds the input pipe the client needs.
     stream: Option<Child>,
     /// Set only by [`Self::smoking`]: makes the window close itself and report what it did.
@@ -372,6 +388,8 @@ pub struct App {
     /// How many lines of the live stream arrived.
     live_lines: u32,
     state: DeviceState,
+    history: history::History,
+    history_span_seconds: u64,
     page: Page,
     footer: Footer,
     /// What waits for the user's "Да".
@@ -483,6 +501,20 @@ impl App {
             .unwrap_or(0)
     }
 
+    /// Generate clearly labeled synthetic points for the screenshot renderer only.
+    pub(crate) fn seed_history_preview(&mut self) {
+        let now = Instant::now();
+        for step in (0..=90).rev() {
+            let mut state = self.state.clone();
+            state.cpu_temp = Some(49 + (step % 19) / 3);
+            state.system_temp = Some(34 + (step % 15) / 5);
+            state.cpu_rpm = Some(2400 + (step % 19) * 35);
+            state.gpu_rpm = Some(2600 + (step % 13) * 30);
+            self.history
+                .push(now - Duration::from_secs(step as u64), &state);
+        }
+    }
+
     /// Selects the sleep lighting tab for `--shots` without sending a command.
     pub(crate) fn show_sleep_lighting_preview(&mut self) {
         self.show_sleep_lighting = true;
@@ -508,10 +540,13 @@ impl App {
             ctx,
             sender,
             receiver,
+            tray: None,
             stream: None,
             smoke: None,
             live_lines: 0,
             state,
+            history: history::History::default(),
+            history_span_seconds: 900,
             page: Page::Status,
             footer: Footer::new("Запуск…", Tone::Good),
             pending: None,
@@ -710,7 +745,7 @@ impl App {
         // the one-shot commands.
         let _ = thread::spawn(move || {
             read_stream(BufReader::new(stdout), |line| {
-                if sender.send(Msg::Live(line)).is_err() {
+                if sender.send(Msg::Live(line, Instant::now())).is_err() {
                     return false;
                 }
                 ctx.request_repaint();
@@ -797,12 +832,14 @@ impl App {
 
     fn handle(&mut self, message: Msg) {
         match message {
-            Msg::Live(line) => {
+            Msg::Live(line, received) => {
                 if self.state.apply_live(&line) {
                     self.live_lines += 1;
+                    self.history.push(received, &self.state);
                 }
             }
             Msg::StreamEnded => {
+                self.history.interrupt();
                 self.stream = None;
             }
             Msg::State(state) => {
@@ -836,7 +873,14 @@ impl App {
                             self.refresh();
                         }
                     }
-                    Some(_) => self.say(cli::failure_text(&result), Tone::Bad),
+                    Some(_) => {
+                        if command.from_tray {
+                            self.ctx
+                                .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                        self.say(cli::failure_text(&result), Tone::Bad);
+                    }
                 }
             }
             Msg::Output { text, footer } => {
@@ -1105,6 +1149,40 @@ impl eframe::App for App {
     /// The state of the window: the answers of the client and the readings that are due.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.pump();
+        self.history.prune(Instant::now());
+        if self.page == Page::History {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        while let Some(action) = self
+            .tray
+            .as_ref()
+            .and_then(|tray| tray.actions.try_recv().ok())
+        {
+            match action {
+                tray::Action::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                tray::Action::Profile(argument, name) if !self.busy && self.pending.is_none() => {
+                    let mut command =
+                        Command::new(format!("Профиль {name} применён."), &["power", argument]);
+                    command.from_tray = true;
+                    self.command(command);
+                }
+                tray::Action::Profile(..) => {
+                    self.say(
+                        "Профиль не изменён: дождитесь завершения текущего действия.",
+                        Tone::Neutral,
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                tray::Action::Exit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
         // A minimized window shows nothing, so the slower readings pause until it is back.
         self.minimized = ctx.input(|input| input.viewport().minimized.unwrap_or(false));
         // Every window keeps its readings current: the plain window the user opens, and the

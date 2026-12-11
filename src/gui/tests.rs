@@ -603,6 +603,7 @@ fn the_settings_of_the_laptop_are_the_buttons_drawn_as_active() {
         vec!["Слабая", "Выкл"],
         vec![],
         vec!["Включить (95 °C)"],
+        vec![],
     ];
     for page in 0..PAGE_NAMES.len() {
         let mut window = Headless::new(sample_state(), page);

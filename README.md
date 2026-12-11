@@ -18,6 +18,8 @@ An unofficial Windows x64 desktop interface built with Rust and egui. It does no
 - **Fans:** control the CPU and GPU fans separately or together, including custom PWM. Hazardous settings require confirmation.
 - **Lighting:** adjust keyboard and ring brightness, select breathing presets and separately configure ring behavior while the laptop sleeps.
 - **A calm charging indicator:** the optional background watcher sets slow ring breathing when power is connected and turns it off on battery — no flashes or introductory animation.
+- **Graphs:** temperature and fan-speed history for the last 1, 5 or 15 minutes. Readings are held only in memory during the current session; missing readings appear as gaps.
+- **Windows tray:** open the panel and select a power profile from the notification area. Closing the window exits the panel; the independently enabled ring watcher remains running.
 - **Diagnostics:** controller and service information, watcher log and overheating alert.
 
 <details>
@@ -30,6 +32,10 @@ An unofficial Windows x64 desktop interface built with Rust and egui. It does no
 **Fans** — independent CPU and GPU controls.
 
 ![Fan controls](docs/images/03-fans.png)
+
+**Graphs** — temperatures and fan speeds over time.
+
+![Example temperature and fan-speed graphs](docs/images/07-history.png)
 
 **Ring and charging** — watcher status, startup and log.
 
@@ -50,7 +56,7 @@ Tested on **Lecoo N155A, Windows x64, and Lecoo Control Center CLI/service 0.6.0
    & 'C:\Program Files\LecooControlCenter\lecoo-ctrl.exe' daemon version
    ```
    If the file is absent or the service does not respond, fix the upstream installation first: this app expects the CLI at exactly that path.
-4. From this repository's **Releases** page, download `LecooControl-1.1.0-windows-x64.zip` and `SHA256SUMS.txt`. Run `Get-FileHash .\LecooControl-1.1.0-windows-x64.zip -Algorithm SHA256` and compare the result with the checksum file. Extract the archive to a permanent writable folder, for example `%LOCALAPPDATA%\LecooControlDesktop`. Do not run it directly from the ZIP. The portable EXE is **not Authenticode-signed**.
+4. From this repository's **Releases** page, download `LecooControl-1.2.0-windows-x64.zip` and `SHA256SUMS.txt`. Run `Get-FileHash .\LecooControl-1.2.0-windows-x64.zip -Algorithm SHA256` and compare the result with the checksum file. Extract the archive to a permanent writable folder, for example `%LOCALAPPDATA%\LecooControlDesktop`. Do not run it directly from the ZIP. The portable EXE is **not Authenticode-signed**.
 5. Run `LecooControl.exe`. To create a desktop shortcut, use the file's context menu → **Send to** → **Desktop**. For the ring-laptop icon, open the shortcut's **Properties** → **Change Icon** → **Browse** and choose `ring-laptop.ico` beside the extracted EXE. The window normally needs no elevation; individual features depend on the upstream service and your Windows policy.
 
 ## Charging ring
